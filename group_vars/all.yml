@@ -1,0 +1,40 @@
+---
+# ---------- versions ----------
+postgres_version: "16"
+# Crunchy PGO Helm chart (OCI). Pin to a known-good version; check the latest
+# at registry.developers.crunchydata.com before changing.
+pgo_chart: "oci://registry.developers.crunchydata.com/crunchydata/pgo"
+pgo_chart_version: "5.7.0"
+pgo_namespace: "postgres-operator"
+
+# ---------- S3 / pgBackRest ----------
+# Two buckets, same region in this lab (real DR => different regions).
+dc_bucket: "dc-bucket-mohit"
+dr_bucket: "dr-bucket-mohit"
+s3_region: "us-east-1"
+s3_endpoint: "s3.amazonaws.com"
+
+# Disjoint repo paths - DC only ever writes /pgbackrest/dc, DR only /pgbackrest/dr.
+dc_repo_path: "/pgbackrest/dc"
+dr_repo_path: "/pgbackrest/dr"
+
+# PGO names the stanza "db" by default - the manual standby MUST use the same.
+pgbackrest_stanza: "db"
+
+# Data dir for the manually-installed Postgres 16 on the standby nodes (Ubuntu/PGDG).
+pg_data_dir: "/var/lib/postgresql/16/main"
+
+# Default advertise IP = SSH IP. Override per host with node_ip (private IP) in inventory.
+node_ip: "{{ ansible_host }}"
+
+# ---------- SECRETS ----------
+# Do NOT keep these here in plaintext. Create group_vars/vault.yml with:
+#   ansible-vault create group_vars/vault.yml
+# and put aws_access_key / aws_secret_key inside it, then run playbooks with
+#   --ask-vault-pass
+aws_access_key: "{{ vault_aws_access_key }}"
+aws_secret_key: "{{ vault_aws_secret_key }}"
+
+# kubectl access (kubeadm)
+kubectl: "kubectl"
+kubeconfig_path: "/etc/kubernetes/admin.conf"

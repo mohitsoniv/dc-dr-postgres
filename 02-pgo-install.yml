@@ -1,0 +1,82 @@
+---
+# Phase 3: install Crunchy PGO on both clusters, then apply the PostgresClusters.
+# pgBackRest is bundled inside PGO images - nothing to install here.
+# Uses {{ kubectl }} + {{ kubeconfig_path }} so it works for kubeadm OR k3s.
+
+- name: Install Helm and Crunchy PGO on both control planes
+  hosts: k3s_servers
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tasks:
+    - name: Install Helm 3
+      ansible.builtin.shell: curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+      args:
+        creates: /usr/local/bin/helm
+
+    - name: Create operator namespace
+      ansible.builtin.command: "{{ kubectl }} create namespace {{ pgo_namespace }}"
+      register: ns
+      changed_when: ns.rc == 0
+      failed_when: ns.rc != 0 and 'AlreadyExists' not in ns.stderr
+
+    - name: Helm install/upgrade PGO
+      ansible.builtin.command: >
+        helm upgrade --install pgo {{ pgo_chart }}
+        --version {{ pgo_chart_version }}
+        --namespace {{ pgo_namespace }}
+
+    - name: Wait for the operator to be ready
+      ansible.builtin.command: "{{ kubectl }} -n {{ pgo_namespace }} rollout status deploy/pgo --timeout=180s"
+      changed_when: false
+
+# ---- DC cluster (writer) ----
+- name: Deploy DC PostgresCluster
+  hosts: dc_master
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  vars:
+    repo_indices: [1]
+  tasks:
+    - name: Render S3 credential conf
+      ansible.builtin.template: { src: templates/s3.conf.j2, dest: /tmp/s3.conf, mode: "0600" }
+
+    - name: Create/replace the S3 secret
+      ansible.builtin.shell: |
+        {{ kubectl }} -n {{ pgo_namespace }} create secret generic pgo-s3-creds \
+          --from-file=s3.conf=/tmp/s3.conf \
+          --dry-run=client -o yaml | {{ kubectl }} apply -f -
+
+    - name: Render DC manifest
+      ansible.builtin.template: { src: manifests/dc-postgrescluster.yaml.j2, dest: /tmp/dc-postgrescluster.yaml }
+
+    - name: Apply DC PostgresCluster
+      ansible.builtin.command: "{{ kubectl }} apply -f /tmp/dc-postgrescluster.yaml"
+
+    - name: Remove rendered creds
+      ansible.builtin.file: { path: /tmp/s3.conf, state: absent }
+
+# ---- DR cluster (standby) ----
+- name: Deploy DR standby PostgresCluster
+  hosts: dr_master
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  vars:
+    repo_indices: [1, 2]
+  tasks:
+    - name: Render S3 credential conf (repo1 + repo2)
+      ansible.builtin.template: { src: templates/s3.conf.j2, dest: /tmp/s3.conf, mode: "0600" }
+
+    - name: Create/replace the S3 secret
+      ansible.builtin.shell: |
+        {{ kubectl }} -n {{ pgo_namespace }} create secret generic pgo-s3-creds \
+          --from-file=s3.conf=/tmp/s3.conf \
+          --dry-run=client -o yaml | {{ kubectl }} apply -f -
+
+    - name: Render DR manifest
+      ansible.builtin.template: { src: manifests/dr-postgrescluster.yaml.j2, dest: /tmp/dr-postgrescluster.yaml }
+
+    - name: Apply DR PostgresCluster
+      ansible.builtin.command: "{{ kubectl }} apply -f /tmp/dr-postgrescluster.yaml"
+
+    - name: Remove rendered creds
+      ansible.builtin.file: { path: /tmp/s3.conf, state: absent }

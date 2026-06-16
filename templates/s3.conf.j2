@@ -1,0 +1,5 @@
+[global]
+{% for i in repo_indices %}
+repo{{ i }}-s3-key={{ aws_access_key }}
+repo{{ i }}-s3-key-secret={{ aws_secret_key }}
+{% endfor %}

@@ -1,0 +1,40 @@
+---
+- name: Promote DC back to primary
+  hosts: dc_master
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tasks:
+    - name: Write DC primary manifest (no standby, archive -> /pgbackrest/dc)
+      ansible.builtin.copy:
+        dest: /tmp/dc-primary.yaml
+        content: |
+          apiVersion: postgres-operator.crunchydata.com/v1beta1
+          kind: PostgresCluster
+          metadata:
+            name: dc
+            namespace: {{ pgo_namespace }}
+          spec:
+            postgresVersion: {{ postgres_version }}
+            instances:
+              - name: pgha
+                replicas: 2
+                resources:
+                  requests: { cpu: 250m, memory: 512Mi }
+                  limits: { memory: 1Gi }
+                dataVolumeClaimSpec:
+                  accessModes: ["ReadWriteOnce"]
+                  resources: { requests: { storage: 5Gi } }
+            backups:
+              pgbackrest:
+                configuration:
+                  - secret: { name: pgo-s3-creds }
+                global:
+                  repo1-path: "{{ dc_repo_path }}"
+                repos:
+                  - name: repo1
+                    s3:
+                      bucket: "{{ dc_bucket }}"
+                      endpoint: "{{ s3_endpoint }}"
+                      region: "{{ s3_region }}"
+    - name: Apply - promotes DC and repoints archive to /pgbackrest/dc
+      ansible.builtin.command: "{{ kubectl }} apply -f /tmp/dc-primary.yaml"

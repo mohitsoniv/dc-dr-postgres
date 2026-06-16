@@ -1,0 +1,59 @@
+---
+# Phase 2: stand up TWO independent k3s clusters (DC and DR).
+# Standby nodes are not touched.
+
+- name: Install k3s servers (DC-Master, DR-Master)
+  hosts: k3s_servers
+  tasks:
+    - name: Install k3s server
+      ansible.builtin.shell: |
+        curl -sfL https://get.k3s.io | \
+        INSTALL_K3S_EXEC="server --node-ip {{ node_ip }} --advertise-address {{ node_ip }} \
+        --tls-san {{ ansible_host }} --write-kubeconfig-mode 644 --disable traefik" sh -
+      args:
+        creates: /usr/local/bin/k3s
+
+    - name: Wait for the node-token to exist
+      ansible.builtin.wait_for:
+        path: /var/lib/rancher/k3s/server/node-token
+        timeout: 120
+
+    - name: Read the cluster join token
+      ansible.builtin.slurp:
+        src: /var/lib/rancher/k3s/server/node-token
+      register: k3s_token_b64
+
+    - name: Publish token as a host fact (used by this cluster's agents)
+      ansible.builtin.set_fact:
+        k3s_token: "{{ k3s_token_b64.content | b64decode | trim }}"
+
+    - name: Wait for the API to be ready
+      ansible.builtin.shell: k3s kubectl get --raw='/readyz'
+      register: readyz
+      retries: 10
+      delay: 6
+      until: readyz.rc == 0
+      changed_when: false
+
+- name: Install k3s agents (workers join their own cluster's master)
+  hosts: k3s_agents
+  tasks:
+    - name: Install k3s agent
+      ansible.builtin.shell: |
+        curl -sfL https://get.k3s.io | \
+        K3S_URL=https://{{ k3s_server_ip }}:6443 \
+        K3S_TOKEN={{ hostvars[ groups[cluster_name + '_master'][0] ].k3s_token }} \
+        INSTALL_K3S_EXEC="agent --node-ip {{ node_ip }}" sh -
+      args:
+        creates: /usr/local/bin/k3s
+
+- name: Show resulting nodes
+  hosts: k3s_servers
+  tasks:
+    - name: kubectl get nodes
+      ansible.builtin.command: k3s kubectl get nodes -o wide
+      register: nodes
+      changed_when: false
+    - name: Print
+      ansible.builtin.debug:
+        var: nodes.stdout_lines

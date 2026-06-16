@@ -1,0 +1,33 @@
+apiVersion: postgres-operator.crunchydata.com/v1beta1
+kind: PostgresCluster
+metadata:
+  name: dc
+  namespace: {{ pgo_namespace }}
+spec:
+  postgresVersion: {{ postgres_version }}
+  instances:
+    - name: pgha
+      replicas: 2                       # Pod 1 (primary) + Pod 2 (replica), HA via Patroni
+      resources:                        # sized for t2.medium (4GB) workers
+        requests: { cpu: 250m, memory: 512Mi }
+        limits:   { memory: 1Gi }
+      dataVolumeClaimSpec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 5Gi                # k3s local-path provisioner
+  backups:
+    pgbackrest:
+      configuration:
+        - secret:
+            name: pgo-s3-creds
+      global:
+        repo1-path: "{{ dc_repo_path }}"   # DC writes ONLY here
+      repos:
+        - name: repo1
+          schedules:
+            full: "0 1 * * *"              # nightly full backup
+          s3:
+            bucket: "{{ dc_bucket }}"
+            endpoint: "{{ s3_endpoint }}"
+            region: "{{ s3_region }}"

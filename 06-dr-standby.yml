@@ -1,0 +1,67 @@
+---
+# Switchover (planned) - rebuild DR as a standby of DC.
+# DR's old promoted data is dropped and DR fresh-restores from /pgbackrest/dc
+# (DC's data, replicated into dr-bucket). Restores the original topology.
+# RUN ONLY AFTER: DC is primary again AND a fresh DC backup has replicated to
+# dr-bucket /pgbackrest/dc.
+
+- name: Rebuild DR as a standby of DC
+  hosts: dr_master
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"
+  tasks:
+    - name: Delete the old DR cluster (drops its PVCs)
+      ansible.builtin.command: "{{ kubectl }} -n {{ pgo_namespace }} delete postgrescluster dr --ignore-not-found"
+
+    - name: Wait until all DR pods are gone
+      ansible.builtin.shell: "{{ kubectl }} -n {{ pgo_namespace }} get pods -l postgres-operator.crunchydata.com/cluster=dr -o name | wc -l"
+      register: drcount
+      until: drcount.stdout == "0"
+      retries: 40
+      delay: 5
+      changed_when: false
+
+    - name: Write DR standby manifest (reads DC's data from /pgbackrest/dc)
+      ansible.builtin.copy:
+        dest: /tmp/dr-standby.yaml
+        content: |
+          apiVersion: postgres-operator.crunchydata.com/v1beta1
+          kind: PostgresCluster
+          metadata:
+            name: dr
+            namespace: {{ pgo_namespace }}
+          spec:
+            postgresVersion: {{ postgres_version }}
+            standby:
+              enabled: true
+              repoName: repo2
+            instances:
+              - name: pgha
+                replicas: 2
+                resources:
+                  requests: { cpu: 250m, memory: 512Mi }
+                  limits: { memory: 1Gi }
+                dataVolumeClaimSpec:
+                  accessModes: ["ReadWriteOnce"]
+                  resources: { requests: { storage: 5Gi } }
+            backups:
+              pgbackrest:
+                configuration:
+                  - secret: { name: pgo-s3-creds }
+                global:
+                  repo1-path: "{{ dr_repo_path }}"
+                  repo2-path: "{{ dc_repo_path }}"
+                repos:
+                  - name: repo1
+                    s3:
+                      bucket: "{{ dr_bucket }}"
+                      endpoint: "{{ s3_endpoint }}"
+                      region: "{{ s3_region }}"
+                  - name: repo2
+                    s3:
+                      bucket: "{{ dr_bucket }}"
+                      endpoint: "{{ s3_endpoint }}"
+                      region: "{{ s3_region }}"
+
+    - name: Apply - DR bootstraps fresh as a standby of DC
+      ansible.builtin.command: "{{ kubectl }} apply -f /tmp/dr-standby.yaml"

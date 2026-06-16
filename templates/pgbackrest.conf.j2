@@ -1,0 +1,12 @@
+[global]
+repo1-type=s3
+repo1-path={{ standby_repo_path }}
+repo1-s3-bucket={{ standby_s3_bucket }}
+repo1-s3-endpoint={{ s3_endpoint }}
+repo1-s3-region={{ s3_region }}
+repo1-s3-key={{ aws_access_key }}
+repo1-s3-key-secret={{ aws_secret_key }}
+
+# Stanza name MUST equal PGO's stanza (default: db)
+[{{ pgbackrest_stanza }}]
+pg1-path={{ pg_data_dir }}

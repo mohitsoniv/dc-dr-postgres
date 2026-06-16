@@ -1,0 +1,46 @@
+apiVersion: postgres-operator.crunchydata.com/v1beta1
+kind: PostgresCluster
+metadata:
+  name: dr
+  namespace: {{ pgo_namespace }}
+spec:
+  postgresVersion: {{ postgres_version }}
+
+  # Standby cluster: read-only, replays WAL from repo2. It does NOT archive
+  # while standby.enabled is true -> exactly one writer (DC) in normal ops.
+  standby:
+    enabled: true
+    repoName: repo2
+
+  instances:
+    - name: pgha
+      replicas: 2
+      resources:                        # sized for t2.medium (4GB) workers
+        requests: { cpu: 250m, memory: 512Mi }
+        limits:   { memory: 1Gi }
+      dataVolumeClaimSpec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 5Gi
+  backups:
+    pgbackrest:
+      configuration:
+        - secret:
+            name: pgo-s3-creds
+      global:
+        repo1-path: "{{ dr_repo_path }}"   # DR writes here AFTER promotion (disjoint from DC)
+        repo2-path: "{{ dc_repo_path }}"   # reads DC's data here (replicated into the DR bucket)
+      repos:
+        # repo1 = DR's own archive target once promoted to primary
+        - name: repo1
+          s3:
+            bucket: "{{ dr_bucket }}"
+            endpoint: "{{ s3_endpoint }}"
+            region: "{{ s3_region }}"
+        # repo2 = the replicated copy of DC's repo, used to bootstrap + stay in sync
+        - name: repo2
+          s3:
+            bucket: "{{ dr_bucket }}"
+            endpoint: "{{ s3_endpoint }}"
+            region: "{{ s3_region }}"

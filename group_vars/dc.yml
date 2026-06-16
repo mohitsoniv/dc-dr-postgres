@@ -1,0 +1,4 @@
+---
+cluster_name: "dc"
+# k3s agents in this cluster join the DC master
+k3s_server_ip: "{{ hostvars[groups['dc_master'][0]].node_ip }}"

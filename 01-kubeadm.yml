@@ -1,0 +1,131 @@
+---
+# Phase 2 (kubeadm variant): two independent vanilla-k8s clusters (DC, DR).
+# Groups: k3s_servers = control-plane nodes, k3s_agents = workers (names kept
+# so the inventory is shared with the k3s variant). Standby nodes untouched.
+
+- name: Container runtime + kube packages on all 6 k8s nodes
+  hosts: dc:dr
+  vars:
+    kube_minor: "v1.30"
+  tasks:
+    - name: Install containerd
+      ansible.builtin.apt:
+        name: containerd
+        state: present
+        update_cache: true
+
+    - name: Ensure containerd config dir exists
+      ansible.builtin.file:
+        path: /etc/containerd
+        state: directory
+        mode: "0755"
+
+    - name: Generate default containerd config
+      ansible.builtin.shell: containerd config default > /etc/containerd/config.toml
+      args:
+        creates: /etc/containerd/config.toml
+
+    - name: Use the systemd cgroup driver (must match kubelet)
+      ansible.builtin.replace:
+        path: /etc/containerd/config.toml
+        regexp: 'SystemdCgroup = false'
+        replace: 'SystemdCgroup = true'
+      notify: restart containerd
+
+    - name: Keyrings dir
+      ansible.builtin.file: { path: /etc/apt/keyrings, state: directory, mode: "0755" }
+
+    - name: Add Kubernetes apt key
+      ansible.builtin.shell: |
+        curl -fsSL https://pkgs.k8s.io/core:/stable:/{{ kube_minor }}/deb/Release.key \
+          | gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+      args:
+        creates: /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+
+    - name: Add Kubernetes apt repo
+      ansible.builtin.apt_repository:
+        repo: "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/{{ kube_minor }}/deb/ /"
+        filename: kubernetes
+        state: present
+
+    - name: Install kubelet, kubeadm, kubectl
+      ansible.builtin.apt:
+        name: [kubelet, kubeadm, kubectl]
+        state: present
+        update_cache: true
+
+    - name: Hold kube packages at their version
+      ansible.builtin.dpkg_selections:
+        name: "{{ item }}"
+        selection: hold
+      loop: [kubelet, kubeadm, kubectl]
+
+    - name: Tell kubelet which IP to advertise
+      ansible.builtin.copy:
+        dest: /etc/default/kubelet
+        content: "KUBELET_EXTRA_ARGS=--node-ip={{ node_ip }}\n"
+      notify: restart kubelet
+
+  handlers:
+    - name: restart containerd
+      ansible.builtin.systemd: { name: containerd, state: restarted, enabled: true }
+    - name: restart kubelet
+      ansible.builtin.systemd: { name: kubelet, state: restarted, enabled: true }
+
+- name: Initialise control planes (DC-Master, DR-Master)
+  hosts: k3s_servers
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  tasks:
+    - name: kubeadm init
+      ansible.builtin.command: >
+        kubeadm init
+        --pod-network-cidr=10.244.0.0/16
+        --apiserver-advertise-address={{ node_ip }}
+        --cri-socket=unix:///run/containerd/containerd.sock
+      args:
+        creates: /etc/kubernetes/admin.conf
+
+    - name: kubeconfig for root
+      ansible.builtin.shell: |
+        mkdir -p /root/.kube && cp -f /etc/kubernetes/admin.conf /root/.kube/config
+      args:
+        creates: /root/.kube/config
+
+    - name: Install Flannel CNI (matches pod-network-cidr 10.244/16)
+      ansible.builtin.command: kubectl apply -f https://github.com/flannel-io/flannel/releases/latest/download/kube-flannel.yml
+
+    - name: Install local-path provisioner (vanilla k8s ships no StorageClass)
+      ansible.builtin.command: kubectl apply -f https://raw.githubusercontent.com/rancher/local-path-provisioner/v0.0.30/deploy/local-path-storage.yaml
+
+    - name: Make local-path the DEFAULT StorageClass (else PVCs stay Pending forever)
+      ansible.builtin.command: >
+        kubectl patch storageclass local-path
+        -p '{"metadata":{"annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}'
+
+    - name: Generate worker join command
+      ansible.builtin.command: kubeadm token create --print-join-command
+      register: join_cmd
+      changed_when: false
+
+    - name: Publish join command as a host fact
+      ansible.builtin.set_fact:
+        k8s_join: "{{ join_cmd.stdout }}"
+
+- name: Join workers to their own cluster's control plane
+  hosts: k3s_agents
+  tasks:
+    - name: kubeadm join
+      ansible.builtin.command: "{{ hostvars[ groups[cluster_name + '_master'][0] ].k8s_join }} --cri-socket=unix:///run/containerd/containerd.sock"
+      args:
+        creates: /etc/kubernetes/kubelet.conf
+
+- name: Show nodes
+  hosts: k3s_servers
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  tasks:
+    - ansible.builtin.command: kubectl get nodes -o wide
+      register: n
+      changed_when: false
+    - ansible.builtin.debug: { var: n.stdout_lines }
